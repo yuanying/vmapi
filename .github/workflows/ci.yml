@@ -34,6 +34,10 @@ jobs:
       - run: make fmt-check
       - run: make vet
       - run: make test
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: yuanying/penelope/.github/actions/resident-docs@06fec1749470198925589b6055fccd983e7db6a3
 
   lint:
     name: lint

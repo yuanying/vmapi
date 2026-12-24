@@ -1,0 +1,6 @@
+{
+  "include": ["SKILL.md"],
+  "limits": {
+    "SKILL.md": 3457
+  }
+}

@@ -32,4 +32,6 @@ libvirt の上に置く、VM 単位の薄い HTTP API（サーバー `vmapi`）�
 
 ## ドキュメント
 
+`SKILL.md` を編集するときは [住人に渡す文書の基準](https://github.com/yuanying/penelope/blob/main/docs/resident-docs.md) に従う。
+
 ドキュメントにソースコードを含めないこと。構造や挙動は文章と表で説明する。

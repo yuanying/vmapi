@@ -1,103 +1,43 @@
 ---
 name: vmapi
-description: |
-  vmapi の CLI `vmctl` で、libvirt の VM を作る・一覧する・見る・起動する・停止する・消す、スナップショットを取る・戻す・消す。
-  トリガー: "vmctl", "vmapi", "VM を作って", "VM を消して", "VM の一覧", "スナップショットを取って", "スナップショットに戻して"
-  使用場面: (1) 検証用の VM を立てて SSH で入る、(2) VM の状態・IP・持ち主を確かめる、(3) 試す前にスナップショットを取り、失敗したら戻す、(4) 自分の VM の合計（台数・vCPU・メモリ・ディスク）を数える
+description: vmctl で libvirt の VM を作成・一覧・起動・停止・削除する。SSH 接続、状態・IP・持ち主・使用量の確認、スナップショットの作成・復元・削除にも使う。
 ---
 
 # vmctl で VM を扱う
 
-`vmctl` は vmapi の HTTP API を呼ぶ CLI である。VM は誰からも見えるが、起動・停止・削除とスナップショットの作成・復元・削除ができるのは、その VM の持ち主と管理者だけである。持ち主は、VM を作ったときの token の利用者になる。
+宛先、token の置き場所、SSH 鍵、台数・大きさの上限は環境の手引きに従う。VM は全員が見られるが、起動・停止・削除とスナップショットの作成・復元・削除は持ち主（作成時の token の利用者）と管理者だけができる。
 
-ここに書くのは、どの環境でも変わらない `vmctl` の使い方である。宛先の URL、token の置き場所、SSH の鍵、作ってよい台数や大きさの上限は、使う環境の手引きに従う。以下の例の名前（`vmapi.example.com`、`alice`、`demo-cp1`）は架空のものである。
+未導入なら `go install github.com/yuanying/vmapi/cmd/vmctl@latest`（タグで版を指定可）、または GitHub Releases の `vmctl_<版>_<OS>_<アーキテクチャ>.tar.gz` を展開して `PATH` に置く。書式は `vmctl --help`。
 
-## 入れる
+## 宛先と token
 
-```bash
-go install github.com/yuanying/vmapi/cmd/vmctl@v0.2.0   # 版はリリースのタグから選ぶ。@latest でもよい
-vmctl --version
-```
-
-Go が無い環境では、GitHub のリリースにある `vmctl_<版>_<OS>_<アーキテクチャ>.tar.gz` を展開して `PATH` に置く。
-
-## 宛先と token を渡す
-
-`vmctl` は、宛先の URL と、devbox proxy の Bearer token を要る。**まずは、コマンドの先頭に環境変数を付けて渡す。** その呼び出しだけに効き、手元に何も残らない。
+組み込みの宛先は環境によっては違うので、**毎回明示する**。まずは呼び出しごとに環境変数で渡し、`whoami` の `user` と `admin` を確かめる。以下、この指定は省略する。
 
 ```bash
-VMCTL_SERVER=https://vmapi.example.com VMCTL_TOKEN="$TOKEN" vmctl whoami
+VMCTL_SERVER="$SERVER" VMCTL_TOKEN="$TOKEN" vmctl -o json whoami
 ```
 
-| 何を | 決め方（先にあるものが優先） |
-|---|---|
-| 宛先 | `--server`、`VMCTL_SERVER`、組み込みの既定値 |
-| token | `--token-file` で指したファイル、`VMCTL_TOKEN`、`VMCTL_TOKEN_FILE` で指したファイル、`$XDG_CONFIG_HOME/vmctl/token`（無ければ `~/.config/vmctl/token`） |
+- 宛先の優先順は `--server`、`VMCTL_SERVER`、組み込み値。
+- devbox proxy の Bearer token は `--token-file` のファイル、`VMCTL_TOKEN`、`VMCTL_TOKEN_FILE` のファイル、`$XDG_CONFIG_HOME/vmctl/token`（環境変数が未設定なら `~/.config/vmctl/token`）の順。値を引数や履歴に残さない。
+- **token でその利用者の全 VM を操作できる。** ファイルは手元に残るので共有・使い捨て環境では使わない。保存するなら `chmod 600`。グループ・その他に権限があると拒まれる。
 
-- 宛先は毎回明示する。組み込みの既定値は特定の環境のものであり、自分の環境とは限らない。
-- token をコマンドラインの引数で渡す方法は無い。プロセスの一覧やシェルの履歴に残るからである。`VMCTL_TOKEN="$TOKEN"` のように、変数やファイルから渡す。
-- token は出力にもエラーにも出ない。
-- ファイルに置く形（`~/.config/vmctl/token`、`chmod 600`）もある。**ただしファイルは home に残り続け、その token で利用者の VM をすべて操作できる。** 共有の環境や、作業が終われば捨てる環境では使わない。ファイルは持ち主以外が読める権限だと拒まれる。
+## 結果の見方
 
-以降の例では、宛先と token は渡してあるものとして省く。
+- 判断やスクリプトには表でなく `-o json` を使う。`-o`・`--server`・`--token-file` はサブコマンドの前に置く。
+- 終了コードは成功 `0`、API・通信失敗 `1`、使い方の誤り `2`。API エラーは標準エラーの `vmctl: <code>: <message>` を見る。`permission_denied` なら変更なし。`unavailable`（libvirt・イメージ取得の失敗）は時間をおけば通ることがある。
+- `vmctl -o json get demo` は VM 1 台を返す。`state` は `running`・`shut_off`・`shutting_down`・`paused`・`crashed`・`suspended`・`unknown`。値は増えうる。
 
-## 共通の約束
+### 自分の使用量
 
-- 出力は既定で表である。**スクリプトや判断に使うときは `-o json` を付ける。** API の応答がそのまま整形されて出る。`-o`・`--server`・`--token-file` はコマンド名の前に置く（`vmctl -o json list`）。
-- 終了コードは、成功が `0`、API やネットワークの失敗が `1`、コマンドラインの誤りが `2`。API の失敗のときは標準エラーに `vmctl: <code>: <message>` が出る。
-- 主な `code`: `invalid_argument`（値の誤り・範囲外）、`unauthenticated`（token が通らない）、`permission_denied`（持ち主でも管理者でもない。何も変わっていない）、`not_found`、`already_exists`（その名前はホストのどこかで使われている）、`ip_in_use`、`ip_exhausted`、`unavailable`（libvirt に届かない、イメージを取れなかった。時間をおけば通ることがある）。
-- VM とスナップショットの名前は DNS のラベルの形（小文字で始まり、小文字・数字・ハイフン、63 文字まで）。VM の名前はホスト全体で一意で、そのままホスト名になる。
+`whoami` の `user` を `vmctl -o json list --owner <利用者>` に渡す（`--owner` なしならホスト全体）。`vms` 配列の長さが台数。各 VM の `vcpus`・`memory_mib`・`disk_gib` を項目ごとに合計する。上限と比べる前に、停止中の VM を含めるか環境の決まりを確かめる。ディスクは停止中も場所を取る。
 
-## 見る
+## 作成と SSH
 
-```bash
-vmctl whoami                 # 自分は誰か（USER）と、管理者か（ADMIN）
-vmctl images                 # 作るときに選べるイメージ
-vmctl list                   # すべての VM。OWNER の列が持ち主
-vmctl list --owner alice     # 持ち主で絞る
-vmctl get demo-cp1           # 1 台
-```
+VM・スナップショットの名前は英小文字で始め、英小文字・数字・ハイフンで 63 字以内（末尾のハイフンは不可）。VM 名はホスト全体で一意で、ホスト名にもなる。
 
-JSON では、`whoami` は `user` と `admin`、`images` は `images[]`（`name`・`description`）、`list` は `vms[]`、`get` は VM 1 台を返す。VM は `name`・`owner`・`image`・`vcpus`・`memory_mib`・`disk_gib`・`ip`・`state`・`created_at` を持つ。`state` は `running`・`shut_off`・`shutting_down`・`paused`・`crashed`・`suspended`・`unknown` のどれかで、値は増えることがある。
-
-```bash
-vmctl -o json get demo-cp1 | jq -r .ip
-vmctl -o json list | jq -r '.vms[] | select(.state == "running") | .name'
-me=$(vmctl -o json whoami | jq -r .user)
-vmctl -o json list --owner "$me" | jq -r '.vms[] | [.name, .ip, .state] | @tsv'
-```
-
-## 作る
-
-```bash
-vmctl create demo-cp1 --image <images の NAME> --vcpus 2 --memory-mib 4096 --disk-gib 40 \
-  --user-data cloud-config.yaml
-```
-
-- 省いたときは `--vcpus 2`・`--memory-mib 2048`・`--disk-gib 20`。ディスクはイメージより小さくできない。
-- IP は空いている最も小さいアドレスが払い出され、応答の `ip` に出る。`--ip` で指すこともできる（範囲の外は `invalid_argument`、使用中は `ip_in_use`）。
-- 応答は、作り終えて起動した VM である。`state` が `running` でも、ゲストの中では cloud-init がまだ動いていることがある。
-
-### 作成は終わるまで切らずに待つ
-
-**あるイメージから最初の VM を作るときは、サーバーがイメージを取得し終えるまで応答しない。数分かかることがある。** `vmctl` の側に待ち時間の上限は無い。そのかわり、`vmctl` を途中で止める（Ctrl-C、`SIGTERM`、呼び出し元のタイムアウト）と接続が切れ、**サーバーはイメージの取得ごと作成を取り消す。** やり直すと取得は最初からになる。
-
-- 数十秒で打ち切られる呼び出し方（短いタイムアウトのツール呼び出しなど）で `create` を直接呼ばない。
-- 長く動くコマンドとして裏で走らせ、終わりの通知か終了コードを待つ。結果は `-o json` でファイルに受ける。
-
-```bash
-vmctl -o json create demo-cp1 --image <イメージ> --user-data cloud-config.yaml \
-  > demo-cp1.json 2> demo-cp1.err
-echo "exit=$?"
-```
-
-- 終わったら、終了コードが `0` なら `demo-cp1.json` に VM がある。`1` なら `demo-cp1.err` の `code` を見る。
-- 待っているあいだに同じ `create` をもう一度送らない。名前の重複はイメージの取得が済んでから判定されるので、すぐには拒まれず、後から片方が `already_exists` で終わるだけである。
-- 失敗した後や、待ち切れずに止めてしまった後は、`vmctl get demo-cp1` で VM が残っていないかを確かめてからやり直す。
-
-### cloud-init で利用者と公開鍵を入れる
-
-`--user-data` に cloud-init の user-data を渡す（`-` なら標準入力）。中身は確かめられずにそのまま VM に渡る。ホスト名とネットワークはサーバーが書くので、user-data に書かない。大きさは 1 MiB まで。
+- `vmctl images` の `NAME`（JSON は `images[].name`）からイメージを選ぶ。既定は 2 vCPU・メモリ 2048 MiB・ディスク 20 GiB。ディスクはイメージ以上の大きさが必要。
+- IP は空いている最小のアドレスが応答の `ip` に出る。`--ip` で指定すると、範囲外は `invalid_argument`、使用中は `ip_in_use`。空きがなければ `ip_exhausted`。
+- `--user-data` に cloud-init のファイル（`-` なら標準入力）を渡す。内容は検査されない。作成リクエストの本文全体で 1 MiB まで。ホスト名とネットワークはサーバーが設定するので書かない。SSH 用の利用者と公開鍵の例：
 
 ```yaml
 #cloud-config
@@ -109,79 +49,32 @@ users:
       - ssh-ed25519 AAAA...example alice@example
 ```
 
-```bash
-vmctl create demo-cp1 --image <イメージ> --user-data - < cloud-config.yaml
-ssh alice@"$(vmctl -o json get demo-cp1 | jq -r .ip)"
-```
+### 作成を途中で切らない
 
-SSH が通るのは、ゲストが起動して cloud-init が鍵を入れ終えた後である。作成の直後につながらなければ、少し間をおいて試す。
+初回のイメージ取得は応答まで数分かかることがある。`vmctl` 自体に時間制限はないが、Ctrl-C・SIGTERM・呼び出し元のタイムアウトで接続が切れると、サーバーは取得ごと作成を取り消す。次は取得からやり直しになる。
 
-## 起動・停止
+**短時間で打ち切るツールで直接呼ばず、長時間動かせるバックグラウンドで実行し、終了通知か終了コードを待つ。**
 
 ```bash
-vmctl start demo-cp1
-vmctl stop demo-cp1          # ゲストにシャットダウンを頼むだけで、止まるのを待たない
-vmctl stop --force demo-cp1  # すぐに電源を切る
+vmctl -o json create demo --image "$IMAGE" --user-data cloud-config.yaml > demo.json 2> demo.err
+echo "exit=$?"
 ```
 
-`stop` は止まるのを待たない。止まったことを確かめるには `state` が `shut_off` になるまで `get` を見る。決めた時間で止まらなければ `--force` を使う。
+- **待っている間に同じ名前で再送しない。** 重複の判定はイメージ取得後なので、後から片方が `already_exists` になる。
+- `1` なら `demo.err` を見る。失敗・中断後は **`vmctl -o json get demo` で `not_found` を確かめてから** やり直す。
+- `0` なら `demo.json` に起動した VM がある。`running` でも cloud-init が鍵を入れ終わるまでは SSH できない。`ssh alice@"$(jq -r .ip demo.json)"` が通らなければ少し待って試す。
 
-```bash
-for i in $(seq 60); do
-  [ "$(vmctl -o json get demo-cp1 | jq -r .state)" = shut_off ] && break
-  sleep 5
-done
-```
+## 停止
 
-すでに止まっている VM への `stop` も成功する。
+`vmctl stop demo` はゲストに停止を頼むだけで、停止済みでも成功する。`vmctl -o json get demo` の `state` が `shut_off` になるまで待つ。決めた時間内に止まらなければ `vmctl stop --force demo` で即座に電源を切る。
 
 ## スナップショット
 
-```bash
-vmctl snapshot create demo-cp1 before-upgrade
-vmctl snapshot list demo-cp1
-vmctl snapshot revert demo-cp1 before-upgrade
-vmctl snapshot delete demo-cp1 before-upgrade
-```
+- 稼働中の `vmctl snapshot create demo before-upgrade` はメモリも保存し、その間 VM が一時停止する。メモリが大きいほど長い。
+- `vmctl snapshot revert demo before-upgrade` は取得時の稼働・停止状態に戻し、**取得後の書き込みは失われる**。復元先の状態は `vmctl snapshot list demo` の `VM STATE`（JSON は `vm_state`）で確かめる。
 
-- 動いている VM のスナップショットはメモリを含み、取るあいだ VM が一時停止する。メモリが大きいほど長い。
-- 戻すと、取ったときの状態（動いていたなら動いている、止まっていたなら止まっている）に戻る。**取った後に書いた内容は失われる。** `list` の `VM STATE`（JSON では `vm_state`）が、戻した後の状態である。
-- `snapshot delete` は成功しても何も出力しない。
+## VM の削除
 
-## 消す
-
-```bash
-vmctl delete demo-cp1
-```
-
-- **動いていても確かめずに電源を切って消す。** ディスクとスナップショットもすべて消え、取り消せない。消す前に `vmctl get` で名前と持ち主を確かめる。
-- 成功しても何も出力しない。終了コードで判断する。
-- 消した VM の IP は、次に作る VM に払い出されうる。**消した後は、手元の `known_hosts` からその IP と名前を消す。** 残すと、同じ IP の新しい VM に SSH するときに鍵の不一致で止まる。
-
-```bash
-ssh-keygen -R 192.0.2.10   # 消した VM の IP
-ssh-keygen -R demo-cp1     # 名前で入っていたなら名前も
-```
-
-IP は消す前に `vmctl -o json get demo-cp1 | jq -r .ip` で控えておく。
-
-## 合計を数える
-
-自分の VM の台数・vCPU・メモリ・ディスクの合計は、`list` の JSON を `jq` で足す。上限と比べる前に、止まっている VM を数えに入れるかを、使う環境の決まりで確かめる。ディスクは止まっていても場所を取る。
-
-```bash
-me=$(vmctl -o json whoami | jq -r .user)
-vmctl -o json list --owner "$me" | jq '.vms | {
-  count: length,
-  vcpus: (map(.vcpus) | add // 0),
-  memory_mib: (map(.memory_mib) | add // 0),
-  disk_gib: (map(.disk_gib) | add // 0),
-  running: (map(select(.state == "running")) | {
-    count: length,
-    vcpus: (map(.vcpus) | add // 0),
-    memory_mib: (map(.memory_mib) | add // 0)
-  })
-}'
-```
-
-`--owner` を外せば、ホスト全体の合計になる。
+1. **`vmctl -o json get demo` で名前と持ち主を確かめ、IP を控える。**
+2. `vmctl delete demo` は確認なしで稼働中でも電源を切り、ディスクも全スナップショットも消す。**取り消せない。** `snapshot delete` と同じく成功時は無出力なので終了コードで判断する。
+3. 削除後は `ssh-keygen -R "$IP"` と `ssh-keygen -R demo` で手元の `known_hosts` から IP と名前を消す。IP が再利用されると鍵の不一致で SSH が止まるため。
